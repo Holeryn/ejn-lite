@@ -260,7 +260,8 @@ BODY runs in the notebook buffer, which is killed afterwards."
       (should (eq (ejn-lite-ui-cell-at-point) new)))
     ;; A button does the same as the key.
     (goto-char (point-min))
-    (push-button (next-button (point-min)))   ; first [+ Code], at the top
+    (search-forward "[+ Code]")                ; the bar at the top
+    (push-button (button-at (match-beginning 0)))
     (should (= (length (ejn-lite-test--cells)) 10))
     (should (equal (ejn-lite-cell-source (car (ejn-lite-test--cells))) ""))
     (save-buffer)

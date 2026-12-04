@@ -109,10 +109,6 @@
   '((t :inherit custom-button))
   "Face of the clickable buttons.")
 
-(defface ejn-lite-button-disabled
-  '((t :inherit (shadow custom-button)))
-  "Face of buttons whose action is not available yet.")
-
 (defface ejn-lite-output
   '((((class color) (background light)) :background "#f2f2f2" :extend t)
     (((class color) (background dark)) :background "#2a2a2a" :extend t)
@@ -254,15 +250,15 @@ PROMPT, if non-nil, is inserted first (such as \"Out[3]: \")."
     (insert (propertize (ejn-lite-ui--type-label cell) 'face 'ejn-lite-cell-header))
     (when (eq (ejn-lite-cell-type cell) 'code)
       (let ((n (ejn-lite-cell-execution-count cell)))
-        (insert (propertize (format " [%s]" (if (integerp n) n " ")) 'face 'shadow))))
+        (insert (propertize (format " [%s]" (cond ((ejn-lite-cell-state cell) "*")
+                                                  ((integerp n) n)
+                                                  (t " ")))
+                            'face 'shadow))))
     ;; Pad to a fixed width so the buttons line up in every cell.
     (insert (make-string (max 2 (- 12 (- (point) start))) ?\s)))
   (if (eq (ejn-lite-cell-type cell) 'code)
       (ejn-lite-ui--button "▶ Run" (lambda () (ejn-lite-run-cell cell))
-                           (if (fboundp 'ejn-lite-kernel-execute)
-                               'ejn-lite-button
-                             'ejn-lite-button-disabled)
-                           "Run this cell (C-c C-c)")
+                           nil "Run this cell (C-c C-c)")
     (insert (make-string 8 ?\s)))
   (ejn-lite-ui--button "↑" (lambda () (ejn-lite-move-cell-up cell))
                        nil "Move cell up (M-<up>)")
@@ -285,6 +281,28 @@ AFTER is a cell, or nil for the bar at the top of the buffer."
     (insert "\n")
     (ejn-lite-ui--protect beg (point) after)))
 
+(defun ejn-lite-ui--insert-kernel-bar ()
+  "Insert the bar of notebook-wide kernel buttons."
+  (let ((beg (point)))
+    (insert "    ")
+    (ejn-lite-ui--button "▶▶ Run all" #'ejn-lite-run-all
+                         nil "Run every code cell (C-c C-r)")
+    (ejn-lite-ui--button "■ Interrupt" #'ejn-lite-interrupt
+                         nil "Interrupt the kernel (C-c C-z)")
+    (ejn-lite-ui--button "↻ Restart" #'ejn-lite-restart
+                         nil "Restart the kernel (C-c C-x C-r)")
+    (insert "\n")
+    (ejn-lite-ui--protect beg (point) nil)))
+
+(defun ejn-lite-ui--insert-outputs (cell)
+  "Insert the outputs of CELL, marked with the property `ejn-lite-output'.
+The property is how `ejn-lite-ui-redraw-outputs' finds them again."
+  (let ((beg (point)))
+    (mapc #'ejn-lite-ui--insert-output (ejn-lite-cell-outputs cell))
+    (when (< beg (point))
+      (add-face-text-property beg (point) 'ejn-lite-output t)
+      (put-text-property beg (point) 'ejn-lite-output t))))
+
 (defun ejn-lite-ui--insert-cell (cell)
   "Insert CELL at point and attach its input overlay."
   ;; Separator and header: read-only, with hole A at the end.
@@ -304,10 +322,7 @@ AFTER is a cell, or nil for the bar at the top of the buffer."
   ;; Newline ending the input (hole B) and outputs: read-only.
   (let ((beg (point)))
     (insert "\n")
-    (when (ejn-lite-cell-outputs cell)
-      (let ((out-beg (point)))
-        (mapc #'ejn-lite-ui--insert-output (ejn-lite-cell-outputs cell))
-        (add-face-text-property out-beg (point) 'ejn-lite-output t)))
+    (ejn-lite-ui--insert-outputs cell)
     (ejn-lite-ui--protect beg (point) cell)
     (remove-text-properties beg (1+ beg) '(front-sticky nil))))
 
@@ -329,6 +344,7 @@ into an empty input, goes inside the overlay (see Commentary)."
         (ejn-lite-ui--pending-inputs nil))
     (remove-overlays (point-min) (point-max) 'ejn-lite t)
     (erase-buffer)
+    (ejn-lite-ui--insert-kernel-bar)
     (ejn-lite-ui--insert-toolbar nil)
     (dolist (cell (ejn-lite-notebook-cells nb))
       (ejn-lite-ui--insert-cell cell)
@@ -349,6 +365,95 @@ into an empty input, goes inside the overlay (see Commentary)."
         (setf (ejn-lite-cell-source cell)
               (buffer-substring-no-properties (overlay-start ov)
                                               (overlay-end ov)))))))
+
+;;;; Partial redraws (used while a kernel runs cells)
+;;
+;; Outputs arrive while the user keeps typing, so redrawing the whole
+;; buffer is not an option, and neither is clearing the undo history.
+;; We replace just the header or the outputs of one cell, WITHOUT
+;; recording it in the undo list (undoing an output makes no sense),
+;; and then fix the positions stored in the undo list: an entry that
+;; says "delete 120..125" must become "delete 140..145" if 20
+;; characters of output appeared before position 120.
+
+(defun ejn-lite-ui--shift-undo (from delta)
+  "Shift the positions >= FROM in `buffer-undo-list' by DELTA.
+Call this after a change made with undo recording turned off.
+The list cells are changed in place, so `pending-undo-list', which
+shares them during a sequence of undos, stays right too."
+  (unless (or (eq buffer-undo-list t) (zerop delta))
+    (cl-flet ((shift (pos) (if (>= pos from) (+ pos delta) pos)))
+      (let ((tail buffer-undo-list))
+        (while (consp tail)
+          (let ((entry (car tail)))
+            (setcar tail
+                    (pcase entry
+                      ;; POSITION: where point was.
+                      ((pred integerp) (shift entry))
+                      ;; (BEG . END): text was inserted there.
+                      (`(,(and beg (pred integerp)) . ,(and end (pred integerp)))
+                       (cons (shift beg) (shift end)))
+                      ;; (TEXT . POSITION): text was deleted; a negative
+                      ;; POSITION means point was at the end.
+                      (`(,(and text (pred stringp)) . ,(and pos (pred integerp)))
+                       (cons text (if (< pos 0) (- (shift (- pos))) (shift pos))))
+                      ;; (nil PROP VAL BEG . END): a property change.
+                      (`(nil ,prop ,val ,(and beg (pred integerp))
+                             . ,(and end (pred integerp)))
+                       `(nil ,prop ,val ,(shift beg) . ,(shift end)))
+                      ;; Boundaries, (t . TIME), marker adjustments...
+                      (_ entry))))
+          (setq tail (cdr tail)))))))
+
+(defun ejn-lite-ui--replace (beg end inserter)
+  "Replace the text from BEG to END with what INSERTER inserts at point.
+The change is not recorded for undo; `ejn-lite-ui--shift-undo' keeps
+the rest of the undo history valid."
+  (let ((old-len (- end beg))
+        new-end)
+    (save-excursion
+      (let ((buffer-undo-list t)
+            (inhibit-read-only t)
+            (inhibit-modification-hooks t))
+        (goto-char beg)
+        (delete-region beg end)
+        (funcall inserter)
+        (setq new-end (point))))
+    (ejn-lite-ui--shift-undo end (- (- new-end beg) old-len))))
+
+(defun ejn-lite-ui--live-p (cell)
+  "Return non-nil if CELL is currently drawn in this buffer."
+  (let ((ov (and (ejn-lite-cell-p cell) (ejn-lite-cell-overlay cell))))
+    (and ov (eq (overlay-buffer ov) (current-buffer)))))
+
+(defun ejn-lite-ui-redraw-header (cell)
+  "Draw the header line of CELL again (execution count, run state)."
+  (when (ejn-lite-ui--live-p cell)
+    ;; The header is the line that ends right before the input; its
+    ;; final newline (hole A) is left alone.
+    (let* ((end (1- (overlay-start (ejn-lite-cell-overlay cell))))
+           (beg (save-excursion (goto-char end) (line-beginning-position))))
+      (ejn-lite-ui--replace
+       beg end
+       (lambda ()
+         (let ((start (point)))
+           (ejn-lite-ui--insert-header cell)
+           (ejn-lite-ui--protect start (point) cell)))))))
+
+(defun ejn-lite-ui-redraw-outputs (cell)
+  "Draw the outputs of CELL again."
+  (when (ejn-lite-ui--live-p cell)
+    ;; Outputs start right after the newline that ends the input and
+    ;; run as long as the `ejn-lite-output' property does.
+    (let* ((beg (1+ (overlay-end (ejn-lite-cell-overlay cell))))
+           (end (or (text-property-not-all beg (point-max) 'ejn-lite-output t)
+                    (point-max))))
+      (ejn-lite-ui--replace
+       beg end
+       (lambda ()
+         (let ((start (point)))
+           (ejn-lite-ui--insert-outputs cell)
+           (ejn-lite-ui--protect start (point) cell)))))))
 
 ;;;; Point and cells
 
@@ -453,8 +558,12 @@ In an insertion bar this is the cell above the bar."
                                    #'ejn-lite-ui--fontify-pending
                                    (current-buffer)))))))
 
-;; Commands defined in ejn-lite.el and called by the buttons.
-(declare-function ejn-lite-run-cell "ejn-lite" (&optional cell))
+;; Commands defined in ejn-lite.el and ejn-lite-kernel.el, called by
+;; the buttons.
+(declare-function ejn-lite-run-all "ejn-lite-kernel" ())
+(declare-function ejn-lite-interrupt "ejn-lite-kernel" ())
+(declare-function ejn-lite-restart "ejn-lite-kernel" ())
+(declare-function ejn-lite-run-cell "ejn-lite-kernel" (&optional cell))
 (declare-function ejn-lite-move-cell-up "ejn-lite" (&optional cell))
 (declare-function ejn-lite-move-cell-down "ejn-lite" (&optional cell))
 (declare-function ejn-lite-toggle-cell-type "ejn-lite" (&optional cell))

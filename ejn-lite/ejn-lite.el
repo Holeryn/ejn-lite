@@ -22,7 +22,11 @@
 ;;
 ;; Key bindings (buttons do the same things):
 ;;
-;;   C-c C-c      run the cell (needs phase 2: kernel support)
+;;   C-c C-c      run the cell (starts the kernel if needed)
+;;   C-c C-v      run the cell and go to the next one (also S-<return>)
+;;   C-c C-r      run all cells
+;;   C-c C-z      interrupt the kernel
+;;   C-c C-x C-r  restart the kernel
 ;;   C-c C-a      insert a code cell above
 ;;   C-c C-b      insert a code cell below
 ;;   C-c C-k      delete the cell
@@ -36,6 +40,8 @@
 ;; Files:
 ;;   ejn-lite-nb.el   the data model and .ipynb reading/writing
 ;;   ejn-lite-ui.el   drawing the notebook in a buffer
+;;   ejn-lite-kernel.el  running cells in a Jupyter kernel
+;;   ejn-lite-kernel.py  helper script that talks to the kernel
 ;;   ejn-lite.el      this file: the major mode and its commands
 ;;
 ;; Known limits of this version: structural commands (insert, delete,
@@ -48,6 +54,7 @@
 (require 'cl-lib)
 (require 'ejn-lite-nb)
 (require 'ejn-lite-ui)
+(require 'ejn-lite-kernel)
 
 (defcustom ejn-lite-confirm-delete t
   "If non-nil, ask before deleting a cell that is not empty."
@@ -156,12 +163,6 @@ Turning a code cell into markdown discards its outputs."
        (ejn-lite-nb-toggle-cell-type cell)
        (cons cell offset)))))
 
-(defun ejn-lite-run-cell (&optional _cell)
-  "Run CELL, by default the cell at point.
-Kernel support arrives in phase 2; for now this only says so."
-  (interactive)
-  (message "ejn-lite: running cells is not available yet (phase 2)"))
-
 ;;;; Navigation
 
 (defun ejn-lite--goto-relative (delta)
@@ -222,6 +223,7 @@ the file is already written, so the rendered text is never saved."
   "Put the notebook JSON back in the buffer when leaving `ejn-lite-mode'.
 So that \\[js-json-mode] or \\[fundamental-mode] show the real file."
   (when (and ejn-lite--rendered ejn-lite--notebook)
+    (ejn-lite-kernel-shutdown)
     (ejn-lite-ui-sync ejn-lite--notebook)
     (let ((inhibit-read-only t)
           (inhibit-modification-hooks t)
@@ -257,6 +259,11 @@ So that \\[js-json-mode] or \\[fundamental-mode] show the real file."
 (defvar-keymap ejn-lite-mode-map
   :doc "Keymap for `ejn-lite-mode'."
   "C-c C-c" #'ejn-lite-run-cell
+  "C-c C-v" #'ejn-lite-run-cell-and-advance
+  "S-<return>" #'ejn-lite-run-cell-and-advance
+  "C-c C-r" #'ejn-lite-run-all
+  "C-c C-z" #'ejn-lite-interrupt
+  "C-c C-x C-r" #'ejn-lite-restart
   "C-c C-a" #'ejn-lite-insert-cell-above
   "C-c C-b" #'ejn-lite-insert-cell-below
   "C-c C-k" #'ejn-lite-delete-cell
@@ -289,6 +296,8 @@ empty, for a new notebook); it is replaced by the rendered cells.
     (setq-local buffer-auto-save-file-name nil)
     (setq-local revert-buffer-function #'ejn-lite--revert)
     (setq-local header-line-format '(:eval (ejn-lite--header-line)))
+    (setq-local mode-line-process '(:eval (ejn-lite-kernel-mode-line)))
+    (add-hook 'kill-buffer-hook #'ejn-lite-kernel-shutdown nil t)
     (add-hook 'write-contents-functions #'ejn-lite--write-contents nil t)
     (add-hook 'after-change-functions #'ejn-lite-ui--after-change nil t)
     (add-hook 'change-major-mode-hook #'ejn-lite--restore-json nil t)

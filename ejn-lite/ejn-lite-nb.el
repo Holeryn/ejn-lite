@@ -65,7 +65,8 @@
   (execution-count :null :documentation "Integer or :null.")
   (metadata nil :documentation "Raw JSON alist.")
   (extra nil :documentation "Unknown cell keys, raw JSON alist.")
-  (overlay nil :documentation "UI only: overlay over the editable text."))
+  (overlay nil :documentation "UI only: overlay over the editable text.")
+  (state nil :documentation "Runtime only: nil, or `queued'/`running'."))
 
 ;;;; Reading
 
