@@ -66,7 +66,8 @@
   (metadata nil :documentation "Raw JSON alist.")
   (extra nil :documentation "Unknown cell keys, raw JSON alist.")
   (overlay nil :documentation "UI only: overlay over the editable text.")
-  (state nil :documentation "Runtime only: nil, or `queued'/`running'."))
+  (state nil :documentation "Runtime only: nil, or `queued'/`running'.")
+  (expanded nil :documentation "UI only: show long outputs in full."))
 
 ;;;; Reading
 

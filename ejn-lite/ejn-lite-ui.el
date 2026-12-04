@@ -93,6 +93,16 @@
   "Maximum width in pixels of images shown in outputs."
   :type 'natnum)
 
+(defcustom ejn-lite-output-max-lines 30
+  "Outputs longer than this many lines are shown truncated, or nil.
+A [▼ Show all] button expands them; the file always keeps everything."
+  :type '(choice natnum (const :tag "No limit" nil)))
+
+(defcustom ejn-lite-output-max-chars 3000
+  "Outputs longer than this many characters are shown truncated, or nil.
+This catches huge single lines that the line limit misses."
+  :type '(choice natnum (const :tag "No limit" nil)))
+
 (defcustom ejn-lite-fontify-delay 0.2
   "Idle seconds before an edited cell is fontified again."
   :type 'number)
@@ -294,11 +304,86 @@ AFTER is a cell, or nil for the bar at the top of the buffer."
     (insert "\n")
     (ejn-lite-ui--protect beg (point) nil)))
 
+(defun ejn-lite-ui--outputs-string (cell)
+  "Return all the outputs of CELL rendered as one propertized string."
+  (with-temp-buffer
+    (mapc #'ejn-lite-ui--insert-output (ejn-lite-cell-outputs cell))
+    (buffer-string)))
+
+(defun ejn-lite-ui--truncation-point (string)
+  "Return where to cut STRING to respect the output limits, or nil.
+See `ejn-lite-output-max-lines' and `ejn-lite-output-max-chars'."
+  (let ((cut nil))
+    (when ejn-lite-output-max-lines
+      ;; Position just after the Nth newline, if there is more after it.
+      (let ((pos 0) (lines 0))
+        (while (and pos (< lines ejn-lite-output-max-lines))
+          (setq pos (string-search "\n" string pos))
+          (when pos (setq pos (1+ pos) lines (1+ lines))))
+        (when (and pos (< pos (length string)))
+          (setq cut pos))))
+    (when (and ejn-lite-output-max-chars
+               (> (length string) ejn-lite-output-max-chars)
+               (or (null cut) (> cut ejn-lite-output-max-chars)))
+      (setq cut ejn-lite-output-max-chars))
+    cut))
+
+(defun ejn-lite-ui--count-lines (string)
+  "Return the number of lines in STRING (a last line without newline counts)."
+  (+ (cl-count ?\n string)
+     (if (or (string-empty-p string) (string-suffix-p "\n" string)) 0 1)))
+
+(defun ejn-lite-ui--toggle-expanded (cell)
+  "Show CELL's long output in full, or truncated again."
+  (setf (ejn-lite-cell-expanded cell) (not (ejn-lite-cell-expanded cell)))
+  (ejn-lite-ui-redraw-outputs cell))
+
+(define-derived-mode ejn-lite-output-mode special-mode "EJN-Output"
+  "Mode of the buffer showing one cell's full output.  \\[quit-window] closes it."
+  ;; The text carries its own faces (ANSI colors): keep font-lock off it.
+  (setq-local font-lock-fontify-region-function #'ignore)
+  (setq-local font-lock-unfontify-region-function #'ignore))
+
+(defun ejn-lite-ui-show-output (cell)
+  "Show the full output of CELL in a separate read-only buffer."
+  (let ((text (ejn-lite-ui--outputs-string cell))
+        (buffer (get-buffer-create "*ejn-lite output*")))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (ejn-lite-output-mode)
+        (erase-buffer)
+        (insert text)
+        (goto-char (point-min))))
+    (pop-to-buffer buffer)))
+
 (defun ejn-lite-ui--insert-outputs (cell)
   "Insert the outputs of CELL, marked with the property `ejn-lite-output'.
-The property is how `ejn-lite-ui-redraw-outputs' finds them again."
-  (let ((beg (point)))
-    (mapc #'ejn-lite-ui--insert-output (ejn-lite-cell-outputs cell))
+The property is how `ejn-lite-ui-redraw-outputs' finds them again.
+Long outputs are cut, followed by a line of buttons to see them all."
+  (let* ((beg (point))
+         (text (ejn-lite-ui--outputs-string cell))
+         (cut (ejn-lite-ui--truncation-point text)))
+    (insert (if (and cut (not (ejn-lite-cell-expanded cell)))
+                (substring text 0 cut)
+              text))
+    (when cut
+      (unless (bolp) (insert "\n"))
+      (if (ejn-lite-cell-expanded cell)
+          (ejn-lite-ui--button "▲ Collapse"
+                               (lambda () (ejn-lite-ui--toggle-expanded cell))
+                               nil "Show this output truncated again")
+        (insert (propertize
+                 (format "… %d more lines, %d characters hidden  "
+                         (ejn-lite-ui--count-lines (substring text cut))
+                         (- (length text) cut))
+                 'face 'shadow))
+        (ejn-lite-ui--button "▼ Show all"
+                             (lambda () (ejn-lite-ui--toggle-expanded cell))
+                             nil "Show the whole output here"))
+      (ejn-lite-ui--button "⧉ Open in buffer"
+                           (lambda () (ejn-lite-ui-show-output cell))
+                           nil "Show the whole output in a separate buffer")
+      (insert "\n"))
     (when (< beg (point))
       (add-face-text-property beg (point) 'ejn-lite-output t)
       (put-text-property beg (point) 'ejn-lite-output t))))

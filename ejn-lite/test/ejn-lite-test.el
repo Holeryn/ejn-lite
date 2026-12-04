@@ -336,5 +336,65 @@ BODY runs in the notebook buffer, which is killed afterwards."
       (kill-buffer buffer)
       (delete-directory dir t))))
 
+;;;; Long outputs
+
+(defun ejn-lite-test--stream (text)
+  "Return an nbformat stream output holding TEXT."
+  `((output_type . "stream") (name . "stdout")
+    (text . ,(ejn-lite-nb--split-lines text))))
+
+(defun ejn-lite-test--push (label)
+  "Push the button whose text contains LABEL."
+  (goto-char (point-min))
+  (search-forward label)
+  (push-button (button-at (match-beginning 0))))
+
+(ert-deftest ejn-lite-test-long-output-is-truncated ()
+  (ejn-lite-test-with-notebook file
+    (let* ((cell (nth 2 (ejn-lite-test--cells)))
+           (text (mapconcat (lambda (i) (format "line %d\n" i))
+                            (number-sequence 1 100) "")))
+      (setf (ejn-lite-cell-outputs cell) (list (ejn-lite-test--stream text)))
+      (ejn-lite-ui-redraw-outputs cell)
+      (should (string-search "line 30\n" (buffer-string)))
+      (should-not (string-search "line 31\n" (buffer-string)))
+      (should (string-search "… 70 more lines" (buffer-string)))
+      ;; Show all, then collapse again.
+      (ejn-lite-test--push "[▼ Show all]")
+      (should (string-search "line 100\n" (buffer-string)))
+      (should (string-search "[▲ Collapse]" (buffer-string)))
+      (ejn-lite-test--push "[▲ Collapse]")
+      (should-not (string-search "line 31\n" (buffer-string)))
+      ;; The separate buffer has everything.
+      (save-window-excursion
+        (ejn-lite-test--push "[⧉ Open in buffer]")
+        (with-current-buffer "*ejn-lite output*"
+          (should (eq major-mode 'ejn-lite-output-mode))
+          (should (string-search "line 100\n" (buffer-string)))))
+      ;; Truncation is only visual: the file keeps the whole output.
+      (save-buffer)
+      (let ((saved (nth 2 (ejn-lite-notebook-cells (ejn-lite-nb-read-file file)))))
+        (should (equal (ejn-lite-nb--join (alist-get 'text (car (ejn-lite-cell-outputs saved))))
+                       text))))))
+
+(ert-deftest ejn-lite-test-long-single-line-is-truncated ()
+  (ejn-lite-test-with-notebook file
+    (let ((cell (nth 2 (ejn-lite-test--cells))))
+      (setf (ejn-lite-cell-outputs cell)
+            (list (ejn-lite-test--stream (concat (make-string 10000 ?x) "END\n"))))
+      (ejn-lite-ui-redraw-outputs cell)
+      (should-not (string-search "END" (buffer-string)))
+      (should (string-search "[▼ Show all]" (buffer-string))))))
+
+(ert-deftest ejn-lite-test-short-output-is-not-truncated ()
+  (ejn-lite-test-with-notebook file
+    (should-not (string-search "Show all" (buffer-string)))
+    (let ((ejn-lite-output-max-lines nil) (ejn-lite-output-max-chars nil)
+          (cell (nth 2 (ejn-lite-test--cells))))
+      (setf (ejn-lite-cell-outputs cell)
+            (list (ejn-lite-test--stream (make-string 50000 ?y))))
+      (ejn-lite-ui-redraw-outputs cell)
+      (should-not (string-search "Show all" (buffer-string))))))
+
 (provide 'ejn-lite-test)
 ;;; ejn-lite-test.el ends here

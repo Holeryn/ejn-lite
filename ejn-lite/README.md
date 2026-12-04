@@ -77,6 +77,23 @@ I bottoni funzionano con il mouse e, anche in `emacs -nw`, con `RET`.
 - L'arrivo degli output non rompe `undo`: le modifiche fatte nelle celle restano annullabili.
 - Chiudendo il buffer o Emacs il kernel viene spento.
 
+### Output lunghi
+
+Un output di più di 30 righe o 3000 caratteri viene mostrato troncato, seguito da:
+
+```
+… 170 more lines, 1460 characters hidden  [▼ Show all] [⧉ Open in buffer]
+```
+
+`[▼ Show all]` lo espande nel notebook (`[▲ Collapse]` lo richiude); `[⧉ Open in buffer]`
+lo apre completo in un buffer a parte (`q` per chiuderlo). Il troncamento è solo visivo:
+il file `.ipynb` contiene sempre l'output intero. I limiti si cambiano così (`nil` = nessun limite):
+
+```elisp
+(setq ejn-lite-output-max-lines 50
+      ejn-lite-output-max-chars 5000)
+```
+
 ## Cosa viene preservato
 
 Il file viene riscritto con la stessa formattazione di Jupyter: indentazione di 1 spazio,

@@ -261,6 +261,7 @@ The helper is asked to shut the kernel down cleanly; it exits by itself."
     (let ((id (number-to-string (cl-incf ejn-lite-kernel--counter))))
       (puthash id cell ejn-lite-kernel--requests)
       (setf (ejn-lite-cell-outputs cell) nil
+            (ejn-lite-cell-expanded cell) nil
             (ejn-lite-cell-state cell) 'queued)
       (ejn-lite-ui-redraw-outputs cell)
       (ejn-lite-ui-redraw-header cell)
